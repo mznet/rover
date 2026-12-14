@@ -6,14 +6,20 @@
   "action": {
     "default_popup": "index.html"
   },
-  "permissions": ["bookmarks", "storage", "favicon"],
+  "permissions": [
+    "bookmarks",
+    "storage",
+    "favicon",
+    "activeTab",
+    "nativeMessaging"
+  ],
   "commands": {
-    "run-foo": {
+    "_execute_action": {
       "suggested_key": {
-        "default": "Ctrl+Shift+O",
-        "mac": "Command+Shift+O"
+        "default": "Ctrl+K",
+        "mac": "Command+K"
       },
-      "description": "Run \"foo\" on the current page."
+      "description": "Open Rover"
     }
   },
   "background": {

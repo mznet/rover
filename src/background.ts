@@ -1,12 +1,21 @@
 import ACTION_TYPE from "./enum/ActionType";
 import Bookmark from "./interface/Bookmark";
 import Payload from "./interface/Payload";
+import { parsePullRequest } from "./tool/pullRequest";
+
+// Native host from orca-chrome-extension; it creates the Orca worktree for
+// the PR and runs the command there.
+const ORCA_HOST = "com.orca.pr_review";
+const CROSS_REVIEW_COMMAND = 'claude "/cross-review"';
 
 const OPEN_COUNTS_KEY = "openCounts";
 const TAGS_KEY = "tags";
+const TAG_ORDERS_KEY = "tagOrders";
 
 type OpenCounts = { [bookmarkId: string]: number };
 type Tags = { [bookmarkId: string]: string[] };
+// Bookmark ids per tag in the order the user arranged them.
+type TagOrders = { [tag: string]: string[] };
 
 const getOpenCounts = async (): Promise<OpenCounts> => {
   const result = await chrome.storage.local.get(OPEN_COUNTS_KEY);
@@ -24,6 +33,11 @@ const getTags = async (): Promise<Tags> => {
 
 const setTags = (tags: Tags) => {
   return chrome.storage.local.set({ [TAGS_KEY]: tags });
+};
+
+const getTagOrders = async (): Promise<TagOrders> => {
+  const result = await chrome.storage.local.get(TAG_ORDERS_KEY);
+  return result[TAG_ORDERS_KEY] ?? {};
 };
 
 // Every tag in use, alphabetically, for the initial screen's tabs.
@@ -71,17 +85,29 @@ const asyncFunctionWithAwait = async (
   sendResponse: any
 ) => {
   if (request.action === ACTION_TYPE.GET_BOOKMARKS) {
-    const [openCounts, tags] = await Promise.all([getOpenCounts(), getTags()]);
+    const [openCounts, tags, tagOrders] = await Promise.all([
+      getOpenCounts(),
+      getTags(),
+      getTagOrders(),
+    ]);
     const byOpenCount = (a: Bookmark, b: Bookmark) =>
       (openCounts[b.id] ?? 0) - (openCounts[a.id] ?? 0);
 
-    // Empty query is the initial screen: one tag's bookmarks, most opened
-    // first (the first tag when none is asked). Tag names feed the tabs.
+    // Empty query is the initial screen: one tag's bookmarks (the first tag
+    // when none is asked) in the user's order, then the rest most opened
+    // first. Tag names feed the tabs.
     if (!request.data.trim()) {
       const names = tagNames(tags);
       const tag = request.tag ?? names[0] ?? null;
       const ids = Object.keys(tags).filter((id) => tags[id].includes(tag));
-      const bookmarks = (await getBookmarksByIds(ids, tags)).sort(byOpenCount);
+      const order = tagOrders[tag] ?? [];
+      const rank = (b: Bookmark) => {
+        const i = order.indexOf(b.id);
+        return i === -1 ? order.length : i;
+      };
+      const bookmarks = (await getBookmarksByIds(ids, tags))
+        .sort(byOpenCount)
+        .sort((a, b) => rank(a) - rank(b));
       sendResponse({ bookmarks, tags: names, tag });
       return;
     }
@@ -116,6 +142,34 @@ const asyncFunctionWithAwait = async (
     sendResponse({ tags: next });
   }
 
+  if (request.action === ACTION_TYPE.REORDER_TAG && request.tag) {
+    const [tags, tagOrders] = await Promise.all([getTags(), getTagOrders()]);
+    // Drop ids that lost the tag or were deleted since the popup listed them.
+    tagOrders[request.tag] = (request.ids ?? []).filter((id) =>
+      tags[id]?.includes(request.tag!)
+    );
+    await chrome.storage.local.set({ [TAG_ORDERS_KEY]: tagOrders });
+  }
+
+  if (request.action === ACTION_TYPE.RUN_CROSS_REVIEW) {
+    const pullRequest = parsePullRequest(request.data);
+    if (!pullRequest) {
+      sendResponse({ ok: false, message: "Not a GitHub pull request page" });
+      return;
+    }
+    chrome.runtime.sendNativeMessage(
+      ORCA_HOST,
+      { ...pullRequest, command: CROSS_REVIEW_COMMAND },
+      (response) => {
+        const error = chrome.runtime.lastError;
+        sendResponse(
+          error
+            ? { ok: false, message: `Orca host: ${error.message}` }
+            : response
+        );
+      }
+    );
+  }
 };
 
 chrome.runtime.onMessage.addListener(

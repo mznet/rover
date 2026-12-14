@@ -5,6 +5,8 @@ import Bookmark from "./interface/Bookmark";
 import ACTION_TYPE from "./enum/ActionType";
 import Payload from "./interface/Payload";
 import Highlight from "./component/Highlight";
+import Tools from "./component/Tools";
+import { sendMessage } from "./message";
 
 const MAX_BOOKMARKS_COUNT = 8;
 const MAX_TAGGED_COUNT = 15;
@@ -17,13 +19,6 @@ const INTRO_MS = 600;
 const SECOND_DIGIT_WAIT_MS = 600;
 // How long an empty result during IME composition waits before showing.
 const COMPOSING_EMPTY_DELAY_MS = 300;
-
-const sendMessage = (payload: Payload, callback?: (response: any) => void) => {
-  // chrome.* is missing outside the extension (dev server, tests).
-  if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
-  if (callback) chrome.runtime.sendMessage(payload, callback);
-  else chrome.runtime.sendMessage(payload);
-};
 
 // Chrome's built-in favicon cache (needs the "favicon" permission).
 // Returns null outside the extension, where the bookmark icon is used.
@@ -42,6 +37,7 @@ const digitOf = (code: string): number | null => {
 };
 
 function App() {
+  const [mode, setMode] = useState<"bookmarks" | "tools">("bookmarks");
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [keyword, setKeyword] = useState<string>("");
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
@@ -52,6 +48,7 @@ function App() {
   const [tagNames, setTagNames] = useState<string[]>([]);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [editingTagsId, setEditingTagsId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null); //ts
   const lastRequestIdRef = useRef<number>(0);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
@@ -78,6 +75,47 @@ function App() {
     };
 
     window.setTimeout(() => sendMessage(payload), LAUNCH_DELAY_MS);
+  };
+
+  const canReorder =
+    isInitialScreen && activeTag !== null && !indexMode && !editingTagsId;
+
+  const saveOrder = (list: Bookmark[]) => {
+    if (activeTag === null) return;
+    sendMessage({
+      action: ACTION_TYPE.REORDER_TAG,
+      data: "",
+      tag: activeTag,
+      ids: list.map((b) => b.id),
+    });
+  };
+
+  const moved = (list: Bookmark[], from: number, to: number) => {
+    const next = [...list];
+    const [item] = next.splice(from, 1);
+    next.splice(to, 0, item);
+    return next;
+  };
+
+  // Drag and drop: rows shift live while dragging, saved on release.
+  const handleDragStart = (e: React.DragEvent, bookmark: Bookmark) => {
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+    setDraggingId(bookmark.id);
+  };
+
+  const handleDragOver = (e: React.DragEvent, index: number) => {
+    if (draggingId === null) return;
+    e.preventDefault();
+    const from = bookmarks.findIndex((b) => b.id === draggingId);
+    if (from === -1 || from === index) return;
+    setBookmarks(moved(bookmarks, from, index));
+    setActiveIndex(index);
+  };
+
+  const handleDragEnd = () => {
+    if (draggingId === null) return;
+    setDraggingId(null);
+    saveOrder(bookmarks);
   };
 
   const selectTag = (tag: string | null) => {
@@ -223,6 +261,22 @@ function App() {
       return;
     }
 
+    // Option + Up/Down moves the selected row within the tag.
+    if (
+      canReorder &&
+      e.altKey &&
+      (e.code === "ArrowUp" || e.code === "ArrowDown")
+    ) {
+      e.preventDefault();
+      const to = activeIndex + (e.code === "ArrowUp" ? -1 : 1);
+      if (to < 0 || to >= bookmarks.length) return;
+      const next = moved(bookmarks, activeIndex, to);
+      setBookmarks(next);
+      setActiveIndex(to);
+      saveOrder(next);
+      return;
+    }
+
     if (e.code === "ArrowDown") {
       setActiveIndex((prev) => {
         if (prev === bookmarks.length - 1) return prev;
@@ -321,6 +375,27 @@ function App() {
     }
   }, [activeIndex, bookmarks]);
 
+  // Command+Left/Right slides between bookmarks (left) and tools (right).
+  useEffect(() => {
+    const switchMode = (e: KeyboardEvent) => {
+      if (!e.metaKey || (e.code !== "ArrowLeft" && e.code !== "ArrowRight"))
+        return;
+      // Keep it from the panels: plain Left/Right switch tag tabs there.
+      e.preventDefault();
+      e.stopPropagation();
+      // The Command press already toggled the number badges; undo that.
+      clearPendingDigit();
+      setIndexMode(false);
+      setMode(e.code === "ArrowRight" ? "tools" : "bookmarks");
+    };
+    window.addEventListener("keydown", switchMode, true);
+    return () => window.removeEventListener("keydown", switchMode, true);
+  }, []);
+
+  useEffect(() => {
+    if (mode === "bookmarks") inputRef.current?.focus();
+  }, [mode]);
+
   useEffect(() => {
     inputRef.current?.focus();
     const introTimer = window.setTimeout(() => setIntro(false), INTRO_MS);
@@ -333,141 +408,163 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Both panels stay mounted side by side; the track slides between them.
+  // The hidden one is inert so Tab and the screen reader skip it.
+  const hiddenUnless = (shown: boolean) =>
+    shown ? {} : ({ inert: "", "aria-hidden": true } as any);
+
   return (
-    <div className="p-3 popup-enter" onKeyDown={handleKeyDown}>
-      <InputGroup className="mb-3">
-        <InputGroup.Text id="basic-addon1">
-          <i className="bi bi-search" />
-        </InputGroup.Text>
-        <Form.Control
-          ref={inputRef}
-          placeholder="Bookmark Search"
-          aria-label="Username"
-          aria-describedby="basic-addon1"
-          onChange={handleInputChange}
-          onCompositionEnd={handleCompositionEnd}
-          value={keyword}
-        />
-      </InputGroup>
-      {isInitialScreen && tagNames.length > 0 && (
-        <div className="tag-tabs mb-2" role="tablist">
-          {tagNames.map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              role="tab"
-              aria-selected={tag === activeTag}
-              className={tag === activeTag ? "active" : ""}
-              // Keep focus in the search input so typing still searches.
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => selectTag(tag)}
-            >
-              #{tag}
-            </button>
-          ))}
-        </div>
-      )}
-      <ListGroup
-        ref={listRef}
-        className={intro ? "bookmark-list intro" : "bookmark-list"}
-      >
-        {bookmarks.length === 0 && (
-          <ListGroup.Item className="text-center">
-            {isInitialScreen && activeTag !== null ? (
-              <>
-                <i className="bi bi-tag me-2" />
-                <span>No bookmarks tagged #{activeTag}</span>
-              </>
-            ) : isInitialScreen ? (
-              <>
-                <i className="bi bi-tag me-2" />
-                <span>Tag a bookmark to see it here</span>
-              </>
-            ) : (
-              <>
-                <i className="bi bi-x-lg me-2" />
-                <span>No bookmarks found</span>
-              </>
+    <div className={`mode-viewport popup-enter ${mode}`}>
+      <div className="mode-track">
+        <div
+          className="mode-panel p-3"
+          onKeyDown={handleKeyDown}
+          {...hiddenUnless(mode === "bookmarks")}
+        >
+          <InputGroup className="mb-3">
+            <InputGroup.Text id="basic-addon1">
+              <i className="bi bi-search" />
+            </InputGroup.Text>
+            <Form.Control
+              ref={inputRef}
+              placeholder="Bookmark Search"
+              aria-label="Username"
+              aria-describedby="basic-addon1"
+              onChange={handleInputChange}
+              onCompositionEnd={handleCompositionEnd}
+              value={keyword}
+            />
+          </InputGroup>
+          {isInitialScreen && tagNames.length > 0 && (
+            <div className="tag-tabs mb-2" role="tablist">
+              {tagNames.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  role="tab"
+                  aria-selected={tag === activeTag}
+                  className={tag === activeTag ? "active" : ""}
+                  // Keep focus in the search input so typing still searches.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => selectTag(tag)}
+                >
+                  #{tag}
+                </button>
+              ))}
+            </div>
+          )}
+          <ListGroup
+            ref={listRef}
+            className={intro ? "bookmark-list intro" : "bookmark-list"}
+          >
+            {bookmarks.length === 0 && (
+              <ListGroup.Item className="text-center">
+                {isInitialScreen && activeTag !== null ? (
+                  <>
+                    <i className="bi bi-tag me-2" />
+                    <span>No bookmarks tagged #{activeTag}</span>
+                  </>
+                ) : isInitialScreen ? (
+                  <>
+                    <i className="bi bi-tag me-2" />
+                    <span>Tag a bookmark to see it here</span>
+                  </>
+                ) : (
+                  <>
+                    <i className="bi bi-x-lg me-2" />
+                    <span>No bookmarks found</span>
+                  </>
+                )}
+              </ListGroup.Item>
             )}
-          </ListGroup.Item>
-        )}
-        {bookmarks.map((bookmark, index) => {
-          const isActive = index === activeIndex;
-          const isLaunching = index === launchingIndex;
-          const favicon = faviconUrl(bookmark.url);
-          const isEditingTags = bookmark.id === editingTagsId;
-          const tags = bookmark.tags ?? [];
-          return (
-            <ListGroup.Item
-              onMouseMove={(e) => handleMouseMove(e, index)}
-              key={bookmark.id}
-              active={isActive}
-              className={[
-                "d-flex align-items-center",
-                isLaunching ? "launching" : "",
-              ].join(" ")}
-              onClick={() => openBookmark(index)}
-            >
-              <span className="me-2 flex-shrink-0 lead-icon">
-                {indexMode ? (
-                  <span className="index-badge">{index + 1}</span>
-                ) : isLaunching ? (
-                  <i className="bi bi-box-arrow-up-right text-graident"></i>
-                ) : favicon ? (
-                  <img
-                    className="favicon"
-                    src={favicon}
-                    alt=""
-                    draggable={false}
-                  />
-                ) : (
-                  <i className="bi bi-bookmark"></i>
-                )}
-              </span>
-              <div className="flex-grow-1 overflow-hidden">
-                <div className="text-truncate">
-                  <Highlight text={bookmark.title} keyword={keyword} />
-                  {tags.map((tag) => (
-                    <span key={tag} className="tag-chip ms-1">
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-                {isEditingTags ? (
-                  <input
-                    className="tag-editor fs-7"
-                    autoFocus
-                    defaultValue={tags.join(", ")}
-                    placeholder="Tags, separated by commas"
-                    aria-label="Tags"
-                    onClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => handleTagEditorKeyDown(e, bookmark)}
-                    onBlur={closeTagEditor}
-                  />
-                ) : (
-                  <div className="text-truncate text-muted fs-7">
-                    <Highlight text={bookmark.url ?? ""} keyword={keyword} />
+            {bookmarks.map((bookmark, index) => {
+              const isActive = index === activeIndex;
+              const isLaunching = index === launchingIndex;
+              const favicon = faviconUrl(bookmark.url);
+              const isEditingTags = bookmark.id === editingTagsId;
+              const tags = bookmark.tags ?? [];
+              return (
+                <ListGroup.Item
+                  onMouseMove={(e) => handleMouseMove(e, index)}
+                  draggable={canReorder}
+                  onDragStart={(e) => handleDragStart(e, bookmark)}
+                  onDragOver={(e) => handleDragOver(e, index)}
+                  onDrop={(e) => e.preventDefault()}
+                  onDragEnd={handleDragEnd}
+                  key={bookmark.id}
+                  active={isActive}
+                  className={[
+                    "d-flex align-items-center",
+                    isLaunching ? "launching" : "",
+                    bookmark.id === draggingId ? "dragging" : "",
+                  ].join(" ")}
+                  onClick={() => openBookmark(index)}
+                >
+                  <span className="me-2 flex-shrink-0 lead-icon">
+                    {indexMode ? (
+                      <span className="index-badge">{index + 1}</span>
+                    ) : isLaunching ? (
+                      <i className="bi bi-box-arrow-up-right text-graident"></i>
+                    ) : favicon ? (
+                      <img
+                        className="favicon"
+                        src={favicon}
+                        alt=""
+                        draggable={false}
+                      />
+                    ) : (
+                      <i className="bi bi-bookmark"></i>
+                    )}
+                  </span>
+                  <div className="flex-grow-1 overflow-hidden">
+                    <div className="text-truncate">
+                      <Highlight text={bookmark.title} keyword={keyword} />
+                      {tags.map((tag) => (
+                        <span key={tag} className="tag-chip ms-1">
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                    {isEditingTags ? (
+                      <input
+                        className="tag-editor fs-7"
+                        autoFocus
+                        defaultValue={tags.join(", ")}
+                        placeholder="Tags, separated by commas"
+                        aria-label="Tags"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => handleTagEditorKeyDown(e, bookmark)}
+                        onBlur={closeTagEditor}
+                      />
+                    ) : (
+                      <div className="text-truncate text-muted fs-7">
+                        <Highlight text={bookmark.url ?? ""} keyword={keyword} />
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-              <button
-                type="button"
-                className="row-toggle tag-toggle"
-                aria-label="Edit tags"
-                // Keep focus off the button so the editor's blur does not
-                // fire first and reopen it.
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setEditingTagsId(isEditingTags ? null : bookmark.id);
-                }}
-              >
-                <i className={tags.length ? "bi bi-tag-fill" : "bi bi-tag"} />
-              </button>
-            </ListGroup.Item>
-          );
-        })}
-      </ListGroup>
+                  <button
+                    type="button"
+                    className="row-toggle tag-toggle"
+                    aria-label="Edit tags"
+                    // Keep focus off the button so the editor's blur does not
+                    // fire first and reopen it.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingTagsId(isEditingTags ? null : bookmark.id);
+                    }}
+                  >
+                    <i className={tags.length ? "bi bi-tag-fill" : "bi bi-tag"} />
+                  </button>
+                </ListGroup.Item>
+              );
+            })}
+          </ListGroup>
+        </div>
+        <div className="mode-panel" {...hiddenUnless(mode === "tools")}>
+          <Tools active={mode === "tools"} />
+        </div>
+      </div>
     </div>
   );
 }

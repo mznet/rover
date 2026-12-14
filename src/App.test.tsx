@@ -195,6 +195,33 @@ describe("initial screen with tagged bookmarks", () => {
     expect(openedIds()).toEqual(["1"]);
   });
 
+  const rowTitles = () =>
+    Array.from(document.querySelectorAll(".list-group-item")).map(
+      (el) => el.textContent
+    );
+
+  const savedOrders = () =>
+    sendMessage.mock.calls
+      .filter(([p]) => p.action === ACTION_TYPE.REORDER_TAG)
+      .map(([p]) => ({ tag: p.tag, ids: p.ids.slice(0, 3) }));
+
+  test("Option + Down moves the selected row and saves the tag's order", () => {
+    render(<App />);
+    fireEvent.keyDown(input(), { code: "ArrowDown", altKey: true });
+    expect(rowTitles()[0]).toContain("Tagged 2");
+    expect(rowTitles()[1]).toContain("Tagged 1");
+    expect(savedOrders()).toEqual([{ tag: "work", ids: ["2", "1", "3"] }]);
+  });
+
+  test("dragging a row onto another moves it there", () => {
+    render(<App />);
+    const rows = document.querySelectorAll(".list-group-item");
+    fireEvent.dragStart(rows[0]);
+    fireEvent.dragOver(rows[2]);
+    fireEvent.dragEnd(rows[0]);
+    expect(rowTitles()[2]).toContain("Tagged 1");
+    expect(savedOrders()).toEqual([{ tag: "work", ids: ["2", "3", "1"] }]);
+  });
 });
 
 describe("tags", () => {

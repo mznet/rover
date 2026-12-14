@@ -212,6 +212,11 @@ $list-group-border-width: 1px;
   outline: none;
 }
 
+// Row being dragged to a new place on the initial screen.
+.bookmark-list .list-group-item.dragging {
+  opacity: 0.4;
+}
+
 // Played on the chosen bookmark right before its tab opens.
 .bookmark-list .list-group-item.launching {
   z-index: 3;
@@ -237,6 +242,9 @@ $list-group-border-width: 1px;
 .bookmark-list {
   max-height: 500px;
   overflow-y: auto;
+  // The launch animation scales the row past the list width; without this
+  // overflow-y: auto also makes a horizontal scrollbar flash.
+  overflow-x: hidden;
   // Keyboard scrolling animates; wheel and trackpad are unaffected.
   scroll-behavior: smooth;
 }
@@ -313,6 +321,122 @@ body::before {
 
 @media (prefers-reduced-motion: reduce) {
   body::before {
+    animation: none;
+  }
+}
+
+// Tools mode (Command+I): the same popup with green as the point color.
+.tools-mode {
+  .input-group {
+    background-image: linear-gradient(#059669, #059669),
+      conic-gradient(
+        from var(--rover-border-angle),
+        #10b981 0deg,
+        #059669 200deg,
+        #6ee7b7 300deg,
+        #ffffff 330deg,
+        #10b981 360deg
+      );
+  }
+
+  .list-group-item.active::before {
+    background: linear-gradient(45deg, #34d399, #059669);
+  }
+
+  .tool-list {
+    --bs-list-group-bg: transparent;
+  }
+
+  .unavailable {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+}
+
+.text-tool {
+  background: linear-gradient(to right, #34d399, #059669);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.tool-status {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: var(--bs-border-radius);
+
+  &.running {
+    color: #6ee7b7;
+  }
+
+  &.ok {
+    color: #6ee7b7;
+    background: rgba(16, 185, 129, 0.12);
+  }
+
+  &.error {
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.12);
+  }
+}
+
+// Mode switch (Command+Left/Right): the two panels sit side by side on one
+// track and it slides, so the modes read as one continuous strip.
+.mode-viewport {
+  // clip, not hidden: a hidden box can still be scrolled, and focusing the
+  // incoming panel's input would scroll it on top of the slide.
+  overflow: clip;
+}
+
+.mode-track {
+  display: flex;
+  align-items: flex-start;
+  width: 200%;
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mode-panel {
+  width: 50%;
+  flex-shrink: 0;
+  transition: opacity 0.38s ease;
+}
+
+.mode-viewport.tools .mode-track {
+  transform: translateX(-50%);
+}
+
+// The panel sliding out dims a little, so the eye follows the one coming in.
+.mode-panel[inert] {
+  opacity: 0.35;
+}
+
+// The green glow fades in over the purple one as the track slides.
+body::after {
+  content: "";
+  position: fixed;
+  inset: -50%;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(
+      circle at 35% 40%,
+      rgba(16, 185, 129, 0.2),
+      transparent 25%
+    ),
+    radial-gradient(circle at 65% 60%, rgba(5, 150, 105, 0.24), transparent 25%);
+  opacity: 0;
+  transition: opacity 0.38s ease;
+  animation: rover-bg-drift 18s ease-in-out infinite alternate;
+}
+
+body:has(.mode-viewport.tools)::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-track,
+  .mode-panel,
+  body::after {
+    transition: none;
     animation: none;
   }
 }
